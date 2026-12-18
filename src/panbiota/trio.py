@@ -206,9 +206,35 @@ def _write_fai_atomic(fai_path: Path, entries: list[tuple[str, int, int, int, in
     tmp_fai.replace(fai_path)
 
 
+_REF_SCRATCH_NAMES: tuple[str, ...] = (
+    "_panbiota_reference.fa",
+    "_panbiota_reference.fa.fai",
+    "_panbiota_reference_raw.fa",
+)
+
+
 def _unlink_if_exists(path: Path) -> None:
     if path.exists() or path.is_symlink():
         path.unlink()
+
+
+def _check_no_workdir_collision(
+    inputs: list[tuple[str, Path]],
+    workdir: Path,
+    reserved_names: tuple[str, ...],
+) -> None:
+    """Reject input files residing at reserved scratch/output paths inside `workdir`."""
+    wd_resolved = workdir.resolve()
+    reserved = {wd_resolved / name: name for name in reserved_names}
+    for role, path in inputs:
+        candidates = (path.resolve(), path.parent.resolve() / path.name)
+        for candidate in candidates:
+            name = reserved.get(candidate)
+            if name is not None:
+                raise ValueError(
+                    f"{role} input path {path} collides with reserved workdir file "
+                    f"{name!r} inside {wd_resolved}; choose a separate workdir."
+                )
 
 
 def _prepare_indexed_reference(ref_path: Path, workdir: Path) -> Path:
@@ -218,6 +244,7 @@ def _prepare_indexed_reference(ref_path: Path, workdir: Path) -> Path:
     whitespace-containing FASTAs, and reused `workdir` paths (never reusing stale workdir
     symlinks or stale `.fai` files).
     """
+    _check_no_workdir_collision([("Reference", ref_path)], workdir, _REF_SCRATCH_NAMES)
     wd_ref = workdir / "_panbiota_reference.fa"
     wd_fai = Path(str(wd_ref) + ".fai")
     _unlink_if_exists(wd_ref)
@@ -384,6 +411,27 @@ def call_trio(
         keep_wd = False
 
     try:
+        reserved_names = [
+            *_REF_SCRATCH_NAMES,
+            "proband_all.fa",
+            "hap1_pat.fa",
+            "hap2_mat.fa",
+            "carina_stats.json",
+            "hap1_pat.bam",
+            "hap2_mat.bam",
+            "proband.bam",
+        ]
+        if has_mat:
+            reserved_names.append("maternal.bam")
+        if has_pat:
+            reserved_names.append("paternal.bam")
+        active_inputs: list[tuple[str, Path]] = [("Reference", Path(ref)), ("Proband", Path(proband))]
+        if maternal is not None:
+            active_inputs.append(("Maternal", Path(maternal)))
+        if paternal is not None:
+            active_inputs.append(("Paternal", Path(paternal)))
+        _check_no_workdir_collision(active_inputs, wd, tuple(reserved_names))
+
         ref_p = _prepare_indexed_reference(ref_p, wd)
         # ------------------------------------------------------------------
         # Stage 1: Trio/Duo Hap-Mer Binning + Phased Diploid Assembly (CARINA)
@@ -438,6 +486,11 @@ def call_trio(
         if has_pat:
             jobs.append((str(pat_p), str(pat_bam), paternal_name, 0, False))
             job_keys.append("paternal")
+
+        for _, out_bam, _, _, _ in jobs:
+            bam_p = Path(out_bam)
+            _unlink_if_exists(bam_p)
+            _unlink_if_exists(Path(f"{out_bam}.bai"))
 
         aln_list = chiasm.align_batch_to_bam(str(ref_p), jobs, threads=n_threads)
         align_stats = {k: st.to_dict() for k, st in zip(job_keys, aln_list)}

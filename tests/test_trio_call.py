@@ -191,6 +191,120 @@ def test_call_trio_input_guards_missing_empty_and_duplicate_names(tmp_path: Path
             pb.call_trio(ref=hdr_only, proband=ok_fq, out_vcf=tmp_path / "o.vcf.gz")
 
 
+def test_call_trio_and_prepare_ref_reject_workdir_input_collisions(tmp_path: Path) -> None:
+    """Inputs residing at fixed workdir scratch/output paths must be rejected before unlinking."""
+    fake_carina, fake_chiasm, recorded = _make_fake_trio_backends()
+
+    def loader(key, caller=None):
+        return (
+            (fake_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.4.0")
+            if key == "assemble_genome"
+            else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.4.0")
+        )
+
+    wd = tmp_path / "wd"
+    wd.mkdir()
+    ext_ref = tmp_path / "ext_ref.fa"
+    ext_ref.write_text(">chr1\n" + "ACGT" * 20 + "\n", encoding="utf-8")
+    ext_fq = tmp_path / "ext_prob.fq"
+    ext_fq.write_text("@r1\nACGT\n+\nIIII\n", encoding="utf-8")
+
+    # 1. Direct _prepare_indexed_reference collision with regular _panbiota_reference.fa
+    wd_ref = wd / "_panbiota_reference.fa"
+    ref_bytes = b">chrKeep\n" + b"ACGT" * 20 + b"\n"
+    wd_ref.write_bytes(ref_bytes)
+    with mock.patch.object(pb_trio, "_unlink_if_exists", wraps=pb_trio._unlink_if_exists) as unlink_spy:
+        with pytest.raises(ValueError, match="workdir"):
+            pb_trio._prepare_indexed_reference(wd_ref, wd)
+    assert unlink_spy.call_count == 0
+    assert wd_ref.read_bytes() == ref_bytes
+    wd_ref.unlink()
+
+    # 2. call_trio collisions on ref, proband FASTA/uBAM, and parental FASTAs inside workdir
+    collision_cases = [
+        ("ref", wd / "_panbiota_reference.fa", b">chrRef\nACGTACGT\n", {}),
+        ("proband", wd / "proband_all.fa", b">read1\nACGTACGT\n", {}),
+        ("proband", wd / "proband.bam", b"FAKEUBAM", {}),
+        ("maternal", wd / "hap2_mat.fa", b">mat1\nACGTACGT\n", {}),
+        ("paternal", wd / "hap1_pat.fa", b">pat1\nACGTACGT\n", {}),
+    ]
+    with mock.patch("panbiota.trio.load_backend", side_effect=loader):
+        for role, colliding_path, payload, extra in collision_cases:
+            colliding_path.write_bytes(payload)
+            kwargs = {
+                "ref": ext_ref,
+                "proband": ext_fq,
+                "out_vcf": tmp_path / "out.vcf.gz",
+                "workdir": wd,
+                "threads": 2,
+                **extra,
+            }
+            kwargs[role] = colliding_path
+            with mock.patch.object(pb_trio, "_unlink_if_exists", wraps=pb_trio._unlink_if_exists) as unlink_spy:
+                with pytest.raises(ValueError, match="workdir"):
+                    pb.call_trio(**kwargs)
+            assert unlink_spy.call_count == 0, f"_unlink_if_exists ran before rejecting {role}={colliding_path.name}"
+            assert colliding_path.read_bytes() == payload
+            assert recorded["assemble"] == [] and recorded["align"] == []
+            colliding_path.unlink()
+
+        # Incoming symlink outside workdir targeting a regular reserved workdir file
+        target_fa = wd / "proband_all.fa"
+        target_payload = b">read_via_symlink\nACGTACGT\n"
+        target_fa.write_bytes(target_payload)
+        ext_link = tmp_path / "prob_link.fa"
+        ext_link.symlink_to(target_fa)
+        with mock.patch.object(pb_trio, "_unlink_if_exists", wraps=pb_trio._unlink_if_exists) as unlink_spy:
+            with pytest.raises(ValueError, match="workdir"):
+                pb.call_trio(ref=ext_ref, proband=ext_link, out_vcf=tmp_path / "out.vcf.gz", workdir=wd, threads=2)
+        assert unlink_spy.call_count == 0
+        assert target_fa.read_bytes() == target_payload
+        assert recorded["assemble"] == [] and recorded["align"] == []
+        ext_link.unlink()
+        target_fa.unlink()
+
+        # Outgoing symlink at a reserved BAM name inside workdir passed directly as proband must be rejected
+        ext_child = tmp_path / "child.fq.gz"
+        ext_child_payload = b"@r_ext\nACGTACGT\n+\nIIIIIIII\n"
+        ext_child.write_bytes(ext_child_payload)
+        bam_symlink = wd / "proband.bam"
+        bam_symlink.symlink_to(ext_child)
+        with mock.patch.object(pb_trio, "_unlink_if_exists", wraps=pb_trio._unlink_if_exists) as unlink_spy:
+            with pytest.raises(ValueError, match="workdir"):
+                pb.call_trio(ref=ext_ref, proband=bam_symlink, out_vcf=tmp_path / "out.vcf.gz", workdir=wd, threads=2)
+        assert unlink_spy.call_count == 0
+        assert ext_child.read_bytes() == ext_child_payload
+        assert recorded["assemble"] == [] and recorded["align"] == []
+
+        # Pre-existing outgoing symlink at wd/proband.bam (and .bai) when passing external proband must unlink before writing BAM
+        ext_bai = tmp_path / "keep_bai"
+        ext_bai.write_bytes(b"KEEPBAI")
+        bai_symlink = wd / "proband.bam.bai"
+        bai_symlink.symlink_to(ext_bai)
+        pb.call_trio(ref=ext_ref, proband=ext_child, out_vcf=tmp_path / "out_ok.vcf.gz", workdir=wd, threads=2)
+        assert ext_child.read_bytes() == ext_child_payload
+        assert ext_bai.read_bytes() == b"KEEPBAI"
+        assert bam_symlink.is_file() and not bam_symlink.is_symlink()
+        assert not bai_symlink.exists() and not bai_symlink.is_symlink()
+
+    # 3. Stale outgoing symlink inside workdir targeting an external read-only ref still cleans up safely
+    ro_dir = tmp_path / "ro_ref"
+    ro_dir.mkdir()
+    ro_fa = ro_dir / "genome.fa"
+    ro_payload = b">chrRO\n" + b"ACGT" * 16 + b"\n"
+    ro_fa.write_bytes(ro_payload)
+    try:
+        os.chmod(ro_dir, 0o555)
+        r1 = pb_trio._prepare_indexed_reference(ro_fa, wd)
+        assert r1.is_symlink() and r1.resolve() == ro_fa.resolve()
+        # Re-running with the same external read-only ref must unlink/recreate only the symlink
+        r2 = pb_trio._prepare_indexed_reference(ro_fa, wd)
+        assert r2.is_symlink() and r2.resolve() == ro_fa.resolve()
+        assert ro_fa.read_bytes() == ro_payload
+    finally:
+        os.chmod(ro_dir, 0o755)
+
+
 def test_prepare_indexed_reference_uneven_wrap_whitespace_and_reused_workdir(tmp_path: Path) -> None:
     """Verify uneven wrapping, stray whitespace/blank lines, and reused workdirs produce valid .fai indices."""
     wd = tmp_path / "shared_wd"
