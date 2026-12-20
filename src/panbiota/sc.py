@@ -42,6 +42,7 @@ def _resolve_sample_design(
         elif condition in adata.obs.columns:
             nunq = adata.obs.groupby(eff_sample, observed=True)[condition].nunique(dropna=False)
             if int(nunq.max()) > 1:
+                import pandas as pd
                 from pandas.api.types import is_numeric_dtype
 
                 # Paired design (e.g., same donor profiled across multiple conditions):
@@ -49,9 +50,16 @@ def _resolve_sample_design(
                 donor_term = f"C({eff_sample})" if is_numeric_dtype(adata.obs[eff_sample]) else eff_sample
                 eff_design = f"~ {condition} + {donor_term}"
                 paired_col = "panbiota_sample"
-                adata.obs[paired_col] = (
-                    adata.obs[eff_sample].astype(str) + "__" + adata.obs[condition].astype(str)
+                pairs = pd.DataFrame(
+                    {"donor": adata.obs[eff_sample], "condition": adata.obs[condition]}
                 )
+                sample_ids = pairs["donor"].astype(str) + "__" + pairs["condition"].astype(str)
+                mapping = pairs.assign(sample_id=sample_ids).drop_duplicates()
+                if not mapping["sample_id"].is_unique or mapping.duplicated(["donor", "condition"]).any():
+                    # Preserve existing IDs when their string representation is one-to-one.
+                    codes, _ = pd.MultiIndex.from_frame(pairs).factorize(sort=True)
+                    sample_ids = [f"sample_{code}" for code in codes]
+                adata.obs[paired_col] = sample_ids
                 eff_sample = paired_col
             else:
                 eff_design = f"~ {condition}"
