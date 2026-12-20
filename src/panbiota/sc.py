@@ -921,7 +921,6 @@ def spatial(
 
     solstice, spec, version = load_backend("spatial", caller="pb.spatial")
     from solstice.anndata_io import _is_raw_integer_counts
-    import solstice.anndata_io as solstice_anndata_io
 
     t0 = time.perf_counter()
     target = adata.copy() if copy else adata
@@ -932,19 +931,10 @@ def spatial(
     if do_norm:
         schema.ensure_counts_layer(target)
 
-    # Only fall back to local CP10k+log1p for legacy SOLSTICE (<0.6.0) without built-in
-    # normalization when scanpy is missing. SOLSTICE 0.6.0 to 0.7.1 normalize internally,
-    # and >=0.7.2 uses its depth-invariant count model on raw counts when normalize is True/None.
-    ver_match = re.match(r"^\s*(\d+)\.(\d+)", version)
-    ver_mm = (int(ver_match.group(1)), int(ver_match.group(2))) if ver_match else None
-    solstice_has_builtin_norm = (
-        callable(getattr(solstice_anndata_io, "_normalize_cp10k_log1p", None))
-        or (ver_mm is not None and ver_mm >= (0, 6))
-    )
     fit_target = target
     norm_arg = normalize
     normalized_without_scanpy = False
-    if do_norm and not solstice_has_builtin_norm and importlib.util.find_spec("scanpy") is None:
+    if do_norm and importlib.util.find_spec("scanpy") is None:
         X_in = target.X
         X_csr = X_in.tocsr().astype(np.float32, copy=True) if sp.issparse(X_in) else sp.csr_matrix(X_in, dtype=np.float32)
         row_sums = np.asarray(X_csr.sum(axis=1)).ravel()
