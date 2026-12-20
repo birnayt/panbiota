@@ -42,13 +42,16 @@ def _resolve_sample_design(
         elif condition in adata.obs.columns:
             nunq = adata.obs.groupby(eff_sample, observed=True)[condition].nunique(dropna=False)
             if int(nunq.max()) > 1:
+                from pandas.api.types import is_numeric_dtype
+
                 # Paired design (e.g., same donor profiled across multiple conditions):
                 # each (donor, condition) pair is a biological sample blocked by donor.
+                donor_term = f"C({eff_sample})" if is_numeric_dtype(adata.obs[eff_sample]) else eff_sample
+                eff_design = f"~ {condition} + {donor_term}"
                 paired_col = "panbiota_sample"
                 adata.obs[paired_col] = (
                     adata.obs[eff_sample].astype(str) + "__" + adata.obs[condition].astype(str)
                 )
-                eff_design = f"~ {condition} + {eff_sample}"
                 eff_sample = paired_col
             else:
                 eff_design = f"~ {condition}"
