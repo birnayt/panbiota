@@ -348,6 +348,9 @@ def call_trio(
 
     Requires zero external binaries (`minimap2`, `samtools`, `hifiasm`, `yak`, `bgzip`, `tabix`).
     Designed for regional and chromosome-scale in-memory assembly/lift/calling.
+
+    Caution: Carina single-parent duo phasing is experimental
+    (https://github.com/openevidence/carina#limitations).
     """
     t_start = time.perf_counter()
     carina, carina_spec, carina_ver = load_backend("assemble_genome", caller="pb.call_trio")

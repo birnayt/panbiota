@@ -132,7 +132,7 @@ def format_doctor_table(report: Dict[str, Any]) -> str:
     body_rows = []
     for r in report["tools"]:
         label = r["tool"] if r["core"] else f"{r['tool']} (opt)"
-        api = r["entrypoints"][0]
+        api = r["entrypoints"][0] if r["entrypoints"] else "(standalone)"
         ver = r["version"] if r["installed"] else "not installed"
         body_rows.append((label, api, r["package"], ver, r["accel"], r["install_hint"]))
 
@@ -146,7 +146,7 @@ def format_doctor_table(report: Dict[str, Any]) -> str:
     missing = [r for r in report["tools"] if not r["installed"]]
     if missing:
         lines.append("")
-        lines.append('Tip: install all 16 methods + Orrery with `pip install "panbiota[all]"`')
+        lines.append('Tip: install core methods with `pip install "panbiota[all]"` (and `[spatial-seg]` / `[wave3]` for Wave-3 tools)')
     return "\n".join(lines)
 
 

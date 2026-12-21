@@ -114,16 +114,48 @@ def run_scrna(
     target = adata.copy() if copy else adata
 
     _sc.pp(target, batch_key=batch_key, device=device, seed=seed, copy=False)
-    _sc.embed(target, device=device, seed=seed, copy=False)
-    _sc.cluster(target, device=device, copy=False)
 
-    if run_traj:
-        _sc.traj(target, device=device, random_state=seed, copy=False)
+    meniscus_uns = target.uns.get("meniscus")
+    has_struct = meniscus_uns.get("has_latent_structure") if isinstance(meniscus_uns, dict) else None
+    meniscus_k_raw = meniscus_uns.get("K_raw") if isinstance(meniscus_uns, dict) else None
+    latent_arr = target.obsm.get(schema.LATENT_KEY)
+    zero_cols = latent_arr is not None and getattr(latent_arr, "ndim", 2) == 2 and latent_arr.shape[1] == 0
+    is_spectral_null = (
+        (has_struct is not None and not bool(has_struct))
+        or zero_cols
+        or (meniscus_k_raw is not None and int(meniscus_k_raw) == 0)
+    )
+
+    if is_spectral_null:
+        import pandas as pd
+
+        reason = (
+            "meniscus_no_latent_structure"
+            if (has_struct is not None and not bool(has_struct)) or zero_cols
+            else "meniscus_k_raw_zero"
+        )
+        warnings.warn(
+            f"pb.pp() (Meniscus) detected zero spectral signal above noise (`{reason}`); "
+            "assigning a single cluster and skipping downstream embedding, clustering, trajectory, "
+            "and manifold DA steps to avoid fabricating structure on noise.",
+            UserWarning,
+            stacklevel=2,
+        )
+        target.obs[schema.CLUSTER_KEY] = pd.Categorical(["0"] * target.n_obs)
+        pb_uns = target.uns.setdefault(schema.PROVENANCE_KEY, {})
+        pb_uns["null_abstention"] = True
+        pb_uns["null_abstention_reason"] = reason
+    else:
+        _sc.embed(target, device=device, seed=seed, copy=False)
+        _sc.cluster(target, device=device, copy=False)
+
+        if run_traj:
+            _sc.traj(target, device=device, random_state=seed, copy=False)
 
     has_design = has_factor and has_rep
     warned_batch_omitted = False
 
-    if has_design and run_da:
+    if has_design and run_da and not is_spectral_null:
         da_contrast = contrast if isinstance(contrast, str) else None
         _sc.da(
             target,
@@ -175,6 +207,8 @@ def run_scrna(
 
     if tfs is not None or run_grn:
         grn_split: str | None = None
+        grn_donor: str | None = None
+        grn_batch: str | None = None
         split_cand = donor or sample_key
         if split_cand is not None and split_cand in target.obs.columns:
             col = target.obs[split_cand]
@@ -187,14 +221,32 @@ def run_scrna(
                 )
             elif int(col.nunique()) >= 2:
                 grn_split = split_cand
-        _sc.grn(target, tf_names=tfs, split_key=grn_split, device=device, seed=seed, copy=False)
+                grn_donor = split_cand
+        if batch_key is not None and batch_key in target.obs.columns:
+            bcol = target.obs[batch_key]
+            if not bcol.isna().any() and int(bcol.nunique()) >= 2:
+                grn_batch = batch_key
+        _sc.grn(
+            target,
+            tf_names=tfs,
+            split_key=grn_split,
+            batch_key=grn_batch,
+            donor_key=grn_donor,
+            device=device,
+            seed=seed,
+            copy=False,
+        )
 
     return target
 
 
 def run_spatial(
-    adata: Any,
+    adata: Any | None = None,
     *,
+    transcripts_path: str | Path | None = None,
+    prior_col: str | None = None,
+    segment_backend: str = "auto",
+    n_threads: int = 1,
     spatial_key: str = "spatial",
     n_domains: int | None = None,
     run_svgs: bool = True,
@@ -205,8 +257,24 @@ def run_spatial(
     seed: int = 0,
     copy: bool = False,
 ) -> Any:
-    """Run the spatial transcriptomics pipeline: SOLSTICE domains/SVGs/signaling (+ optional MERIDIAN)."""
-    target = adata.copy() if copy else adata
+    """Run the spatial transcriptomics pipeline: optional SEPTUM segmentation -> SOLSTICE (+ MERIDIAN).
+
+    Pass either an existing ``adata`` (with ``obsm[spatial_key]``) or ``transcripts_path`` to segment
+    subcellular transcripts first with ``pb.segment()`` (SEPTUM) before running ``pb.spatial()``.
+    """
+    if transcripts_path is not None:
+        if adata is not None:
+            raise ValueError("Specify either `adata` or `transcripts_path`, not both.")
+        target = _sc.segment(
+            transcripts_path,
+            prior_col=prior_col,
+            backend=segment_backend,
+            n_threads=n_threads,
+        )
+    elif adata is not None:
+        target = adata.copy() if copy else adata
+    else:
+        raise ValueError("Provide either `adata` or `transcripts_path`.")
     _sc.spatial(
         target,
         spatial_key=spatial_key,

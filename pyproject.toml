@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "panbiota"
-version = "0.2.0"
+version = "0.3.0"
 description = "PANBIOTA: Unified zero-tuning computational biology ecosystem and canonical AnnData/sequence workflow layer across 16 methods."
 readme = "README.md"
 license = "MIT"
@@ -42,49 +42,61 @@ dependencies = [
 
 [project.optional-dependencies]
 core-live = [
-    "meniscus-sc>=0.5.0",
+    "meniscus-sc>=0.8.0",
     "meridian-embed>=0.6.0",
     "fissure-cluster>=0.4.1",
     "rheon-sc>=0.4.0",
-    "fulcrum-sc>=0.5.0",
-    "nomos-grn>=1.4.0",
-    "solstice-spatial>=0.5.0",
-    "parallax-align>=0.7.0",
+    "fulcrum-sc>=0.9.0",
+    "nomos-grn>=2.0.0",
+    "solstice-spatial>=0.7.3",
+    "parallax-align>=0.10.2",
 ]
 scrna = [
-    "meniscus-sc>=0.5.0",
+    "meniscus-sc>=0.8.0",
     "meridian-embed>=0.6.0",
     "fissure-cluster>=0.4.1",
     "rheon-sc>=0.4.0",
-    "fulcrum-sc>=0.5.0",
-    "nomos-grn>=1.4.0",
-    "isocline>=0.1.0",
+    "fulcrum-sc>=0.9.0",
+    "nomos-grn>=2.0.0",
+    "isocline>=0.3.3",
 ]
 spatial = [
-    "solstice-spatial>=0.5.0",
+    "solstice-spatial>=0.7.3",
     "meridian-embed>=0.6.0",
 ]
+spatial-seg = [
+    "septum>=0.3.1",
+    "solstice-spatial>=0.7.3",
+    "meridian-embed>=0.6.0",
+]
+wave3 = [
+    "septum>=0.3.1",
+    "solvus>=0.4.0",
+    "apsidal>=0.3.0",
+    "littoral>=0.3.0",
+    "cupella>=0.2.0",
+]
 sc = [
-    "meniscus-sc>=0.5.0",
+    "meniscus-sc>=0.8.0",
     "meridian-embed>=0.6.0",
     "fissure-cluster>=0.4.1",
     "rheon-sc>=0.4.0",
-    "fulcrum-sc>=0.5.0",
-    "nomos-grn>=1.4.0",
-    "solstice-spatial>=0.5.0",
-    "isocline>=0.1.0",
-    "intaglio-atac>=0.1.0",
+    "fulcrum-sc>=0.9.0",
+    "nomos-grn>=2.0.0",
+    "solstice-spatial>=0.7.3",
+    "isocline>=0.3.3",
+    "intaglio-atac>=0.4.4",
     "vernier-sc>=0.2.0",
 ]
 trio = [
     "carina-asm>=0.4.0",
-    "chiasm>=1.4.0",
+    "chiasm>=1.6.1",
 ]
 genomics = [
-    "parallax-align>=0.7.0",
+    "parallax-align>=0.10.2",
     "vernier-sc>=0.2.0",
     "weft-asm>=0.2.0",
-    "chiasm>=1.4.0",
+    "chiasm>=1.6.1",
     "cladon>=1.0.0",
     "scansion>=1.0.0",
     "carina-asm>=0.4.0",
@@ -93,19 +105,19 @@ explore = [
     "orrery-sc>=0.1.0",
 ]
 all = [
-    "meniscus-sc>=0.5.0",
+    "meniscus-sc>=0.8.0",
     "meridian-embed>=0.6.0",
     "fissure-cluster>=0.4.1",
     "rheon-sc>=0.4.0",
-    "fulcrum-sc>=0.5.0",
-    "nomos-grn>=1.4.0",
-    "solstice-spatial>=0.5.0",
-    "parallax-align>=0.7.0",
-    "isocline>=0.1.0",
-    "intaglio-atac>=0.1.0",
+    "fulcrum-sc>=0.9.0",
+    "nomos-grn>=2.0.0",
+    "solstice-spatial>=0.7.3",
+    "parallax-align>=0.10.2",
+    "isocline>=0.3.3",
+    "intaglio-atac>=0.4.4",
     "vernier-sc>=0.2.0",
     "weft-asm>=0.2.0",
-    "chiasm>=1.4.0",
+    "chiasm>=1.6.1",
     "cladon>=1.0.0",
     "scansion>=1.0.0",
     "carina-asm>=0.4.0",

@@ -548,16 +548,21 @@ def test_grn_rheon_direction_uncertainty_propagation():
                 "components": {"item_0": {"cid": 0, "regime": "acyclic", "is_static": False, "orientation_identifiable": False}},
             }
         }
+        # Default use_pseudotime=False keeps pseudotime=None without wiring unoriented Rheon
+        pb.grn(ad_unorient.copy(), tf_names=["G0"])
+        assert seen_pt[-1] is None
+
+        # Opt-in use_pseudotime=True still enforces Rheon uncertainty guard with warning
         with pytest.warns(UserWarning, match="rheon_orientation_unidentifiable"):
-            pb.grn(ad_unorient, tf_names=["G0"])
+            pb.grn(ad_unorient, tf_names=["G0"], use_pseudotime=True)
         assert seen_pt[-1] is None
         assert schema.get_history(ad_unorient)[-1]["inputs"]["pseudotime_skipped_reason"] == "rheon_orientation_unidentifiable"
 
-        # 2. Abstained Rheon -> auto-pseudotime skipped with warning
+        # 2. Abstained Rheon with opt-in use_pseudotime=True -> auto-pseudotime skipped with warning
         ad_abs = adata.copy()
         ad_abs.uns["rheon"] = {"summary": {"abstained": True, "components": []}}
         with pytest.warns(UserWarning, match="rheon_abstained"):
-            pb.grn(ad_abs, tf_names=["G0"])
+            pb.grn(ad_abs, tf_names=["G0"], use_pseudotime=True)
         assert seen_pt[-1] is None
 
         # 3. Explicit opt-in still warns but honors caller's explicit pseudotime
@@ -573,7 +578,7 @@ def test_grn_rheon_direction_uncertainty_propagation():
                 "components": [{"cid": 0, "regime": "acyclic", "is_static": False, "orientation_identifiable": True}],
             }
         }
-        pb.grn(ad_ok, tf_names=["G0"])
+        pb.grn(ad_ok, tf_names=["G0"], use_pseudotime=True)
         assert seen_pt[-1] == "panbiota_pseudotime"
 
 
@@ -858,3 +863,184 @@ def test_run_scrna_nan_donor_warns_and_batch_equal_donor_no_rank_deficient_advic
         h_da = [h for h in schema.get_history(out) if h["step"] == "da"][0]
         assert h_da["inputs"]["batch_key"] == "donor"
         assert h_da["inputs"]["batch_key_in_design"] is False
+
+
+def test_grn_forwards_batch_and_donor_keys_and_skips_nan_covariates():
+    adata = _make_toy_adata(n_obs=24, n_vars=6)
+    adata.obs["batch"] = ["B0"] * 12 + ["B1"] * 12
+    seen = []
+
+    def fake_fit(
+        target,
+        *,
+        tf_names=None,
+        layer=None,
+        pseudotime=None,
+        prior=None,
+        split_key=None,
+        batch_key=None,
+        donor_key=None,
+        compute_fdr=True,
+        fdr_alpha=0.05,
+        device="auto",
+        seed=42,
+    ):
+        seen.append({"batch_key": batch_key, "donor_key": donor_key, "split_key": split_key})
+
+        class _R:
+            tf_names = ["G0", "G1"]
+            gene_names = list(target.var_names)
+            selected = np.zeros((2, target.n_vars), dtype=bool)
+
+            def to_anndata(self, a, key="nomos"):
+                a.uns[key] = {"n_edges": 0}
+
+        return _R()
+
+    fake_mod = SimpleNamespace(fit=fake_fit)
+    with mock.patch(
+        "panbiota.sc.load_backend",
+        return_value=(fake_mod, pb.TOOLS_BY_KEY["grn"], "2.1.2"),
+    ):
+        pb.grn(adata, tf_names=["G0", "G1"], batch_key="batch", donor_key="donor", split_key="donor")
+        assert seen[-1] == {"batch_key": "batch", "donor_key": "donor", "split_key": "donor"}
+
+        adata_nan = adata.copy()
+        adata_nan.obs.loc[adata_nan.obs.index[0], "batch"] = np.nan
+        with pytest.warns(UserWarning, match="missing \\(NaN/None\\)"):
+            pb.grn(adata_nan, tf_names=["G0", "G1"], batch_key="batch", donor_key="donor")
+        assert seen[-1]["batch_key"] is None
+        assert seen[-1]["donor_key"] == "donor"
+
+
+def test_run_scrna_propagates_meniscus_k_raw_zero_abstention():
+    adata = _make_toy_adata(n_obs=24, n_vars=6)
+    called = []
+
+    def fake_pp(target, **kwargs):
+        called.append("pp")
+        target.obsm["X_panbiota"] = np.zeros((target.n_obs, 2), dtype=np.float32)
+        target.uns["meniscus"] = {"K_raw": 0, "K_star": 2}
+        return target
+
+    def fake_de(target, **kwargs):
+        called.append("de")
+        target.uns[schema.DE_UNS_KEY] = pd.DataFrame({"gene": list(target.var_names), "padj": [1.0] * target.n_vars})
+        return target
+
+    def fail_called(name):
+        def _fn(*args, **kwargs):
+            raise AssertionError(f"{name} must not run when Meniscus K_raw == 0")
+        return _fn
+
+    with (
+        mock.patch("panbiota.pipelines._sc.pp", side_effect=fake_pp),
+        mock.patch("panbiota.pipelines._sc.embed", side_effect=fail_called("embed")),
+        mock.patch("panbiota.pipelines._sc.cluster", side_effect=fail_called("cluster")),
+        mock.patch("panbiota.pipelines._sc.traj", side_effect=fail_called("traj")),
+        mock.patch("panbiota.pipelines._sc.da", side_effect=fail_called("da")),
+        mock.patch("panbiota.pipelines._sc.de", side_effect=fake_de),
+    ):
+        with pytest.warns(UserWarning, match="meniscus_k_raw_zero"):
+            out = pb.run_scrna(adata, condition="cond", donor="donor", copy=True)
+
+    assert called == ["pp", "de"]
+    assert int(out.obs[schema.CLUSTER_KEY].nunique()) == 1
+    assert out.uns[schema.PROVENANCE_KEY]["null_abstention"] is True
+    assert out.uns[schema.PROVENANCE_KEY]["null_abstention_reason"] == "meniscus_k_raw_zero"
+
+
+def test_run_scrna_handles_meniscus_080_zero_column_latent_end_to_end(tmp_path: Path):
+    """Meniscus 0.8.0 returns (N, 0) X_meniscus and has_latent_structure=False on structureless nulls."""
+    adata = _make_toy_adata(n_obs=24, n_vars=6)
+    called = []
+
+    def fake_pp(target, **kwargs):
+        called.append("pp")
+        target.layers["counts"] = target.X.copy()
+        target.obsm["X_panbiota"] = np.empty((target.n_obs, 0), dtype=np.float32)
+        target.uns["meniscus"] = {"K_raw": 0, "K_star": 0, "has_latent_structure": False}
+        return target
+
+    def fake_de(target, **kwargs):
+        called.append("de")
+        target.uns[schema.DE_UNS_KEY] = pd.DataFrame({"gene": list(target.var_names), "padj": [1.0] * target.n_vars})
+        return target
+
+    def fake_grn(target, **kwargs):
+        called.append("grn")
+        target.uns["nomos"] = {"n_edges": 0}
+        return target
+
+    def fail_called(name):
+        def _fn(*args, **kwargs):
+            raise AssertionError(f"{name} must not run on Meniscus 0.8.0 0-column latent")
+        return _fn
+
+    with (
+        mock.patch("panbiota.pipelines._sc.pp", side_effect=fake_pp),
+        mock.patch("panbiota.pipelines._sc.embed", side_effect=fail_called("embed")),
+        mock.patch("panbiota.pipelines._sc.cluster", side_effect=fail_called("cluster")),
+        mock.patch("panbiota.pipelines._sc.traj", side_effect=fail_called("traj")),
+        mock.patch("panbiota.pipelines._sc.da", side_effect=fail_called("da")),
+        mock.patch("panbiota.pipelines._sc.de", side_effect=fake_de),
+        mock.patch("panbiota.pipelines._sc.grn", side_effect=fake_grn),
+    ):
+        with pytest.warns(UserWarning, match="meniscus_no_latent_structure"):
+            out = pb.run_scrna(adata, condition="cond", donor="donor", tfs=["G0", "G1"], run_grn=True, copy=True)
+
+    assert called == ["pp", "de", "grn"]
+    assert out.obsm[schema.LATENT_KEY].shape == (24, 0)
+    assert int(out.obs[schema.CLUSTER_KEY].nunique()) == 1
+    assert out.uns[schema.PROVENANCE_KEY]["null_abstention"] is True
+    assert out.uns[schema.PROVENANCE_KEY]["null_abstention_reason"] == "meniscus_no_latent_structure"
+    h5_p = tmp_path / "meniscus080_null.h5ad"
+    schema.write_h5ad(out, h5_p)
+    reloaded = ad.read_h5ad(h5_p)
+    assert reloaded.obsm[schema.LATENT_KEY].shape == (24, 0)
+
+
+def test_segment_and_run_spatial_transcripts_handoff_contract(tmp_path: Path):
+    tx_file = tmp_path / "tx.parquet"
+    tx_file.write_bytes(b"FAKE")
+
+    class _FakeSegRes:
+        n_cells = 8
+        n_transcripts = 40
+        assigned_fraction = 0.9
+
+        def to_anndata(self, x, y, gene_id, z=None, gene_names=None, weights=None):
+            a = ad.AnnData(
+                np.ones((8, 4), dtype=np.int32),
+                obs=pd.DataFrame(index=[f"c{i}" for i in range(8)]),
+                var=pd.DataFrame(index=list(gene_names)),
+            )
+            a.obsm["spatial"] = np.column_stack([np.arange(8), np.arange(8)]).astype(np.float64)
+            return a
+
+    fake_septum = SimpleNamespace(
+        load_transcripts=lambda p, **kw: {
+            "x": np.zeros(40),
+            "y": np.zeros(40),
+            "gene_id": np.zeros(40, dtype=np.int32),
+            "gene_names": ["G0", "G1", "G2", "G3"],
+            "prior_cell_id": np.ones(40, dtype=np.int64),
+        },
+        segment=lambda *a, **kw: _FakeSegRes(),
+    )
+    called_spatial = []
+
+    def fake_spatial(target, **kw):
+        called_spatial.append(target.shape)
+        target.obs[schema.SPATIAL_DOMAIN_KEY] = pd.Categorical(["0"] * target.n_obs)
+        return target
+
+    with (
+        mock.patch("panbiota.sc.load_backend", return_value=(fake_septum, pb.TOOLS_BY_KEY["segment"], "0.3.1")),
+        mock.patch("panbiota.pipelines._sc.spatial", side_effect=fake_spatial),
+    ):
+        out = pb.run_spatial(transcripts_path=tx_file, run_embed=False)
+    assert called_spatial == [(8, 4)]
+    assert schema.COUNTS_LAYER in out.layers
+    hist = schema.get_history(out)
+    assert hist[0]["step"] == "segment" and hist[0]["package"] == "septum"

@@ -191,7 +191,19 @@ def pp(
             "doublet_prob": f"obs/{schema.DOUBLET_PROB_KEY}",
             "ambient_fraction": f"obs/{schema.AMBIENT_FRAC_KEY}",
         },
-        extra_meta={"K_star": int(target.uns.get("meniscus", {}).get("K_star", 0))},
+        extra_meta={
+            "K_star": int(target.uns.get("meniscus", {}).get("K_star", 0)),
+            **(
+                {"K_raw": int(target.uns["meniscus"]["K_raw"])}
+                if isinstance(target.uns.get("meniscus"), dict) and "K_raw" in target.uns["meniscus"]
+                else {}
+            ),
+            **(
+                {"has_latent_structure": bool(target.uns["meniscus"]["has_latent_structure"])}
+                if isinstance(target.uns.get("meniscus"), dict) and "has_latent_structure" in target.uns["meniscus"]
+                else {}
+            ),
+        },
     )
     return (target, model) if return_model else target
 
@@ -215,6 +227,9 @@ def embed(
     Automatically reads ``adata.obsm["X_panbiota"]`` (unless ``use_rep`` or ``neighbors_key`` is
     explicitly supplied) and writes ``adata.obsm["X_meridian"]``. Passing a fitted ``model``
     projects unseen cells via zero-drift online ``MERIDIAN.transform()``.
+
+    Caution: MERIDIAN megascale streaming can pile points onto atlas atoms and curved unrolling
+    can vary across seeds; see https://github.com/openevidence/meridian#honest-trade-offs-and-limitations.
     """
     meridian, spec, version = load_backend("embed", caller="pb.embed")
     t0 = time.perf_counter()
@@ -282,6 +297,9 @@ def cluster(
 
     Automatically reads ``adata.obsm["X_panbiota"]`` and writes ``adata.obs["panbiota_cluster"]``
     along with HDF5-safe hierarchy metadata in ``adata.uns[key_added]``.
+
+    Caution: FISSURE can over-split skewed non-Gaussian nulls above 65,536 cells and miss rare
+    populations at <=0.5%; see https://github.com/openevidence/fissure#known-limitations-v080.
     """
     fissure_mod, spec, version = load_backend("cluster", caller="pb.cluster")
     t0 = time.perf_counter()
@@ -334,7 +352,11 @@ def traj(
     copy: bool = False,
     return_model: bool = False,
 ) -> Any:
-    """Infer splicing-free manifold flow, pseudotime, cell cycles & fate probabilities with Rheon."""
+    """Infer splicing-free manifold flow, pseudotime, cell cycles & fate probabilities with Rheon.
+
+    Caution: Unrooted orientation is heuristic and seeded trajectories vary across ``random_state``;
+    see https://github.com/openevidence/rheon#known-issues-090.
+    """
     rheon, spec, version = load_backend("traj", caller="pb.traj")
     t0 = time.perf_counter()
 
@@ -414,11 +436,15 @@ def da(
     align: str = "auto",
     n_draws: int = 250,
     seed: int = 0,
+    block_key: str | None = None,
     device: str = "auto",
     copy: bool = False,
     return_result: bool = False,
 ) -> Any:
-    """Test cluster-free donor-aware differential abundance & intrinsic state shifts with Fulcrum."""
+    """Test cluster-free donor-aware differential abundance & intrinsic state shifts with Fulcrum.
+
+    Defaults to ``test_intrinsic=False`` to avoid Fulcrum's depth-confounded intrinsic-shift path.
+    """
     fulcrum, spec, version = load_backend("da", caller="pb.da")
     t0 = time.perf_counter()
 
@@ -435,8 +461,9 @@ def da(
         auto_contrast=False,
     )
 
-    res = fulcrum.fit(
-        target,
+    import inspect
+
+    fit_kwargs: Dict[str, Any] = dict(
         design=design_str,
         sample_key=s_key,
         contrast=contrast,
@@ -450,6 +477,9 @@ def da(
         device=device,
         copy=False,
     )
+    if block_key is not None and "block_key" in inspect.signature(fulcrum.fit).parameters:
+        fit_kwargs["block_key"] = block_key
+    res = fulcrum.fit(target, **fit_kwargs)
 
     target.obs[schema.DA_LFC_KEY] = target.obs["fulcrum_da_lfc"]
     target.obs[schema.DA_FDR_KEY] = target.obs["fulcrum_da_fdr"]
@@ -475,6 +505,7 @@ def da(
             "design": design_str,
             "contrast": res.contrast_name,
             "test_intrinsic": test_intrinsic,
+            "block_key": block_key,
         },
         outputs=outputs,
         elapsed_s=time.perf_counter() - t0,
@@ -643,7 +674,8 @@ def de_bulk(
     gene_names: Sequence[str] | None = None,
     backend: str = "auto",
 ) -> Any:
-    """Run zero-tuning bulk RNA-seq differential expression with Isocline."""
+    """Run zero-tuning bulk RNA-seq differential expression with Isocline.
+    """
     isocline, _, _ = load_backend("de", caller="pb.de_bulk")
     return isocline.bulk(
         counts=counts,
@@ -774,15 +806,51 @@ def _check_rheon_pseudotime_uncertainty(adata: Any, pt_key: str) -> str | None:
     return None
 
 
+def _sanitize_nomos_covariate(
+    adata: Any,
+    key: Optional[str | Any],
+    *,
+    param_name: str,
+) -> Optional[str | Any]:
+    """Skip obs covariate key if it contains NaN/None values (avoids Nomos batch_key None crash)."""
+    if key is None:
+        return None
+    if isinstance(key, str):
+        if key not in adata.obs.columns:
+            raise KeyError(f"{param_name}={key!r} not found in adata.obs.")
+        col = adata.obs[key]
+        if col.isna().any():
+            warnings.warn(
+                f"Skipping {param_name}={key!r} in pb.grn() because adata.obs[{key!r}] contains "
+                "missing (NaN/None) values.",
+                UserWarning,
+                stacklevel=3,
+            )
+            return None
+        return key
+    import pandas as pd
+
+    if pd.isna(key).any():
+        warnings.warn(
+            f"Skipping array `{param_name}` in pb.grn() because it contains missing (NaN/None) values.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None
+    return key
+
+
 def grn(
     adata: Any,
     *,
     tf_names: Optional[Sequence[str | int]] = None,
     layer: str | None = None,
     pseudotime: Optional[str | Any] = None,
-    use_pseudotime: bool = True,
+    use_pseudotime: bool = False,
     prior: Any | None = None,
     split_key: Optional[str | Any] = None,
+    batch_key: Optional[str | Any] = None,
+    donor_key: Optional[str | Any] = None,
     compute_fdr: bool = True,
     fdr_alpha: float = 0.05,
     key_added: str = "nomos",
@@ -797,20 +865,25 @@ def grn(
     on its calibrated count regime rather than denoised fractional values; pass ``layer=...`` to
     override explicitly.
 
-    When ``prior`` is a ``pandas.DataFrame`` (such as from ``intaglio.to_nomos_prior``), rows and
-    columns are validated and aligned strictly by TF/gene name rather than positional order.
+    Defaults to ``use_pseudotime=False`` so unoriented or seed-sensitive Rheon trajectories are not
+    wired into Nomos automatically; pass ``pseudotime=...`` or ``use_pseudotime=True`` to opt in
+    (with Rheon uncertainty checks enforced).
 
-    When auto-consuming canonical Rheon pseudotime (``panbiota_pseudotime``), Rheon abstention or
-    unidentifiable trajectory direction is respected: auto-pseudotime is skipped with a warning
-    instead of orienting causal edges on an arbitrary direction.
+    When ``prior`` is a ``pandas.DataFrame`` (such as from ``intaglio.to_nomos_prior``), rows and
+    columns are validated and aligned strictly by TF/gene name rather than positional order. Use
+    soft ``prior=`` rather than hard ``prior_mask=``.
+
+    Caution: Nomos Mirror e-BH edge selection varies across seeds and row orders and depth nulls
+    can leak at large scale; see https://github.com/openevidence/nomos#known-issues-213.
     """
+    import inspect
+    import pandas as pd
+
     nomos, spec, version = load_backend("grn", caller="pb.grn")
     t0 = time.perf_counter()
 
     target = adata.copy() if copy else adata
     expr_layer = schema.resolve_counts_layer(target, layer=layer)
-
-    import pandas as pd
 
     if isinstance(prior, pd.DataFrame):
         gene_names = [str(g) for g in target.var_names]
@@ -819,7 +892,13 @@ def grn(
     else:
         prior_arg, prior_aligned = prior, False
 
-    pt_arg = schema.resolve_pseudotime(target, pseudotime=pseudotime) if use_pseudotime else None
+    if pseudotime is not None:
+        pt_arg = pseudotime
+    elif use_pseudotime:
+        pt_arg = schema.resolve_pseudotime(target, pseudotime=None)
+    else:
+        pt_arg = None
+
     pt_uncertainty: str | None = None
     pt_skipped_reason: str | None = None
     if isinstance(pt_arg, str) and pt_arg in schema.PSEUDOTIME_FALLBACK_ORDER:
@@ -844,8 +923,11 @@ def grn(
                 )
                 pt_uncertainty = reason
 
-    res = nomos.fit(
-        target,
+    eff_batch_key = _sanitize_nomos_covariate(target, batch_key, param_name="batch_key")
+    eff_donor_key = _sanitize_nomos_covariate(target, donor_key, param_name="donor_key")
+
+    nomos_params = inspect.signature(nomos.fit).parameters
+    fit_kwargs: Dict[str, Any] = dict(
         tf_names=tf_names,
         layer=expr_layer,
         pseudotime=pt_arg,
@@ -856,6 +938,12 @@ def grn(
         device=device,
         seed=seed,
     )
+    if eff_batch_key is not None and "batch_key" in nomos_params:
+        fit_kwargs["batch_key"] = eff_batch_key
+    if eff_donor_key is not None and "donor_key" in nomos_params:
+        fit_kwargs["donor_key"] = eff_donor_key
+
+    res = nomos.fit(target, **fit_kwargs)
     res.to_anndata(target, key=key_added)
 
     if not compute_fdr:
@@ -875,6 +963,8 @@ def grn(
         "layer": expr_layer,
         "pseudotime": pt_arg if isinstance(pt_arg, str) else ("array" if pt_arg is not None else None),
         "split_key": split_key_rec,
+        "batch_key": eff_batch_key if isinstance(eff_batch_key, str) else ("array" if eff_batch_key is not None else None),
+        "donor_key": eff_donor_key if isinstance(eff_donor_key, str) else ("array" if eff_donor_key is not None else None),
         "compute_fdr": bool(compute_fdr),
         "fdr_alpha": float(fdr_alpha),
         "n_tfs": len(res.tf_names),
@@ -932,6 +1022,7 @@ def spatial(
 
     solstice, spec, version = load_backend("spatial", caller="pb.spatial")
     from solstice.anndata_io import _is_raw_integer_counts
+    import solstice.anndata_io as solstice_anndata_io
 
     t0 = time.perf_counter()
     target = adata.copy() if copy else adata
@@ -942,10 +1033,19 @@ def spatial(
     if do_norm:
         schema.ensure_counts_layer(target)
 
+    # Only fall back to local CP10k+log1p for legacy SOLSTICE (<0.6.0) without built-in
+    # normalization when scanpy is missing. SOLSTICE 0.6.0 to 0.7.1 normalize internally,
+    # and >=0.7.2 uses its depth-invariant count model on raw counts when normalize is True/None.
+    ver_match = re.match(r"^\s*(\d+)\.(\d+)", version)
+    ver_mm = (int(ver_match.group(1)), int(ver_match.group(2))) if ver_match else None
+    solstice_has_builtin_norm = (
+        callable(getattr(solstice_anndata_io, "_normalize_cp10k_log1p", None))
+        or (ver_mm is not None and ver_mm >= (0, 6))
+    )
     fit_target = target
     norm_arg = normalize
     normalized_without_scanpy = False
-    if do_norm and importlib.util.find_spec("scanpy") is None:
+    if do_norm and not solstice_has_builtin_norm and importlib.util.find_spec("scanpy") is None:
         X_in = target.X
         X_csr = X_in.tocsr().astype(np.float32, copy=True) if sp.issparse(X_in) else sp.csr_matrix(X_in, dtype=np.float32)
         row_sums = np.asarray(X_csr.sum(axis=1)).ravel()
@@ -1050,6 +1150,9 @@ def atac(
 
     Writes ``adata.obsm["X_intaglio"]``, ``adata.obsm["X_panbiota"]``, and
     ``adata.obs["panbiota_doublet_prob"]`` (sigmoid-mapped diploid allelic collision score).
+
+    Caution: Pass fragment-count matrices rather than 2x Tn5 insertion-count matrices, which inflate
+    latent rank; see https://github.com/openevidence/intaglio#known-issues-044.
     """
     import anndata as ad
     import numpy as np
@@ -1152,3 +1255,84 @@ def atac(
         extra_meta={"rank": int(emb.rank)},
     )
     return (target, model) if return_model else target
+
+
+def segment(
+    transcripts_path: str | Path,
+    *,
+    x_col: str | None = None,
+    y_col: str | None = None,
+    z_col: str | None = None,
+    gene_col: str | None = None,
+    prior_col: str | None = None,
+    weight_col: str | None = None,
+    backend: str = "auto",
+    n_threads: int = 1,
+    compute_polygons: bool = False,
+    return_result: bool = False,
+) -> Any:
+    """Segment 2D/3D subcellular spatial transcripts into a canonical AnnData with SEPTUM.
+
+    Loads raw transcripts (Xenium/CosMx/MERFISH parquet or CSV), runs zero-tuning SEPTUM
+    segmentation (using nuclear/stain priors when present), and returns a canonical ``AnnData``
+    with raw counts in ``X`` and ``layers["counts"]`` plus cell centroids in ``obsm["spatial"]``
+    ready to pass directly into ``pb.spatial()`` or ``pb.run_spatial()``.
+
+    Caution: Supply nuclear priors whenever available (stain-free mode lowers cytoplasm F1 on
+    real tissues); see https://github.com/openevidence/septum#known-limitations.
+    """
+    septum, spec, version = load_backend("segment", caller="pb.segment")
+    t0 = time.perf_counter()
+
+    tx = septum.load_transcripts(
+        transcripts_path,
+        x_col=x_col,
+        y_col=y_col,
+        z_col=z_col,
+        gene_col=gene_col,
+        prior_col=prior_col,
+        weight_col=weight_col,
+    )
+    res = septum.segment(
+        tx["x"],
+        tx["y"],
+        tx["gene_id"],
+        z=tx.get("z"),
+        prior_cell_id=tx.get("prior_cell_id"),
+        weights=tx.get("weights"),
+        backend=backend,
+        n_threads=n_threads,
+        gene_names=tx.get("gene_names"),
+        compute_polygons=compute_polygons,
+    )
+    adata = res.to_anndata(
+        tx["x"],
+        tx["y"],
+        tx["gene_id"],
+        z=tx.get("z"),
+        gene_names=tx.get("gene_names"),
+        weights=tx.get("weights"),
+    )
+    schema.ensure_counts_layer(adata)
+
+    schema.record_step(
+        adata,
+        step="segment",
+        package=spec.dist_name,
+        version=version,
+        inputs={
+            "transcripts_path": str(Path(transcripts_path).name),
+            "has_prior": tx.get("prior_cell_id") is not None,
+            "backend": backend,
+            "n_threads": int(n_threads),
+        },
+        outputs=[f"layers/{schema.COUNTS_LAYER}", "obsm/spatial"],
+        elapsed_s=time.perf_counter() - t0,
+        slots_written={"counts": f"layers/{schema.COUNTS_LAYER}", "spatial": "obsm/spatial"},
+        extra_meta={
+            "n_cells": int(res.n_cells),
+            "n_transcripts": int(res.n_transcripts),
+            "assigned_fraction": round(float(res.assigned_fraction), 6),
+        },
+    )
+    return (adata, res) if return_result else adata

@@ -46,10 +46,10 @@ def test_import_speed_and_lazy_isolation():
 
 def test_registry_has_16_core_tools_plus_orrery():
     assert len(CORE_TOOLS) == 16
-    assert len(TOOLS) == 17
+    assert len(TOOLS) == 22
     assert all(t.pypi_live for t in TOOLS)
     non_core = [t for t in TOOLS if not t.core]
-    assert len(non_core) == 1 and non_core[0].dist_name == "orrery-sc"
+    assert {t.dist_name for t in non_core} == {"septum", "solvus", "apsidal", "littoral", "cupella", "orrery-sc"}
 
 
 def test_missing_backend_error_is_crisp():
@@ -131,7 +131,7 @@ def test_schema_resolvers_and_h5ad_provenance_roundtrip(tmp_path: Path):
 def test_doctor_and_cli(capsys, tmp_path: Path):
     report = collect_doctor_report(check_accel=False)
     assert report["total_core"] == 16
-    assert len(report["tools"]) == 17
+    assert len(report["tools"]) == 22
     table = format_doctor_table(report)
     assert "PANBIOTA" in table
     assert "Meniscus" in table

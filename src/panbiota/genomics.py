@@ -30,7 +30,11 @@ def map(
     out_sam: str | Path | None = "",
     n_threads: int = 0,
 ) -> Any:
-    """Map and quantify single-cell FASTQs with VERNIER, returning a canonical ambient-preserving AnnData."""
+    """Map and quantify single-cell FASTQs with VERNIER, returning a canonical ambient-preserving AnnData.
+
+    Caution: Strict per-cell EM splits exact-copy retro-pseudogene counts with parent genes;
+    see https://github.com/openevidence/vernier#limitations.
+    """
     import inspect
 
     vernier, spec, version = load_backend("map", caller="pb.map")
@@ -118,7 +122,11 @@ def assemble_genome(
     out_stats: str | Path | None = None,
     threads: int | None = None,
 ) -> Any:
-    """Assemble a haplotype-resolved genome de novo (with optional trio/duo hap-mer binning) with Carina."""
+    """Assemble a haplotype-resolved genome de novo (with optional trio/duo hap-mer binning) with Carina.
+
+    Caution: Experimental single-parent duo phasing can lose or duplicate sequence;
+    see https://github.com/openevidence/carina#limitations.
+    """
     carina, _, _ = load_backend("assemble_genome", caller="pb.assemble_genome")
     kwargs: Dict[str, Any] = {
         "reads": reads,
@@ -155,7 +163,11 @@ def assemble_transcriptome(
     stranded: str = "auto",
     threads: int = 0,
 ) -> Any:
-    """Assemble isoforms reference-guided (from BAM/SAM) or de novo (from FASTQ/FASTA) with WEFT."""
+    """Assemble isoforms reference-guided (from BAM/SAM) or de novo (from FASTQ/FASTA) with WEFT.
+
+    Caution: Hybrid multi-BAM input order can shift ~1% of calls and sharp coverage spikes can
+    induce unspliced calls; see https://github.com/openevidence/weft#limitations.
+    """
     weft, _, _ = load_backend("assemble_transcriptome", caller="pb.assemble_transcriptome")
 
     if isinstance(inputs, (str, Path)):
@@ -221,7 +233,8 @@ def call_variants(
     paradigm: str = "unified",
     verbose: bool = False,
 ) -> int:
-    """Call SNPs, indels, mosaic variants, and structural variants into VCF v4.3 with CHIASM."""
+    """Call SNPs, indels, mosaic variants, and structural variants into VCF v4.3 with CHIASM.
+    """
     chiasm, _, _ = load_backend("call_variants", caller="pb.call_variants")
     return chiasm.call_variants(
         bam_path=str(bam_path),
@@ -248,7 +261,11 @@ def annotate(
     threads: int = 0,
     allow_partial: bool = True,
 ) -> Any:
-    """Predict eukaryotic or prokaryotic genes from a genomic FASTA or `{contig: seq}` dict with SCANSION."""
+    """Predict eukaryotic or prokaryotic genes from a genomic FASTA or `{contig: seq}` dict with SCANSION.
+
+    Caution: Do not pass hard-masked (N-masked) genome FASTAs, which disable splicing and drop
+    >95% of gene calls outside masked regions; see https://github.com/openevidence/scansion#known-issues-145.
+    """
     scansion, _, _ = load_backend("annotate", caller="pb.annotate")
     if genome_fasta is not None:
         return scansion.annotate(
@@ -385,7 +402,11 @@ def align(
     device: str = "auto",
     run_null_calibration: bool = True,
 ) -> Any:
-    """Compute a structure-aware multiple sequence alignment with CLADON."""
+    """Compute a structure-aware multiple sequence alignment with CLADON.
+
+    Caution: Downstream tree topology shows column-order dependence and star-tree branch supports
+    can be overconfident; see https://github.com/openevidence/cladon#known-issues.
+    """
     cladon, _, _ = load_backend("align", caller="pb.align")
     rec_arg = str(records) if isinstance(records, Path) else records
     return cladon.align(
@@ -406,7 +427,11 @@ def tree(
     collapse_polytomies: bool = False,
     min_support_collapse: float = 0.5,
 ) -> Any:
-    """Infer a maximum-likelihood phylogenetic tree with CLADON."""
+    """Infer a maximum-likelihood phylogenetic tree with CLADON.
+
+    Caution: Tree topology shows alignment column-order dependence and star-tree branch supports
+    can be overconfident; see https://github.com/openevidence/cladon#known-issues.
+    """
     cladon, _, _ = load_backend("align", caller="pb.tree")
     arg = str(aligned) if isinstance(aligned, Path) else aligned
     return cladon.infer_tree(

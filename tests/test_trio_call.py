@@ -147,7 +147,7 @@ def test_call_trio_rejects_outdated_carina_and_chiasm(tmp_path: Path) -> None:
 
     # 1. Old CARINA 0.2.0 rejected
     def loader_old_carina(key, caller=None):
-        return (old_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.2.0") if key == "assemble_genome" else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.4.0")
+        return (old_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.2.0") if key == "assemble_genome" else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.6.1")
 
     with mock.patch("panbiota.trio.load_backend", side_effect=loader_old_carina):
         with pytest.raises(RuntimeError, match="carina-asm>=0.4.0"):
@@ -158,7 +158,7 @@ def test_call_trio_rejects_outdated_carina_and_chiasm(tmp_path: Path) -> None:
         return (fake_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.4.0") if key == "assemble_genome" else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.3.0")
 
     with mock.patch("panbiota.trio.load_backend", side_effect=loader_old_chiasm):
-        with pytest.raises(RuntimeError, match="chiasm>=1.4.0"):
+        with pytest.raises(RuntimeError, match="chiasm>=1.6.1"):
             pb.call_trio(ref=tmp_path / "r.fa", proband=tmp_path / "p.fq", out_vcf=tmp_path / "o.vcf.gz")
 
 
@@ -166,7 +166,7 @@ def test_call_trio_input_guards_missing_empty_and_duplicate_names(tmp_path: Path
     fake_carina, fake_chiasm, _ = _make_fake_trio_backends()
 
     def loader(key, caller=None):
-        return (fake_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.4.0") if key == "assemble_genome" else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.4.0")
+        return (fake_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.4.0") if key == "assemble_genome" else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.6.1")
 
     ref_fa = tmp_path / "ref.fa"
     ref_fa.write_text(">c1\nACGTACGT\n", encoding="utf-8")
@@ -199,7 +199,7 @@ def test_call_trio_and_prepare_ref_reject_workdir_input_collisions(tmp_path: Pat
         return (
             (fake_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.4.0")
             if key == "assemble_genome"
-            else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.4.0")
+            else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.6.1")
         )
 
     wd = tmp_path / "wd"
@@ -388,7 +388,7 @@ def test_call_trio_contract_all_modes_gz_ref_and_cli(tmp_path: Path, capsys) -> 
     fake_carina, fake_chiasm, recorded = _make_fake_trio_backends()
 
     def loader(key, caller=None):
-        return (fake_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.4.0") if key == "assemble_genome" else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.4.0")
+        return (fake_carina, pb.TOOLS_BY_KEY["assemble_genome"], "0.4.0") if key == "assemble_genome" else (fake_chiasm, pb.TOOLS_BY_KEY["call_variants"], "1.6.1")
 
     ref_gz = tmp_path / "ref.fa.gz"
     with gzip.open(ref_gz, "wt", encoding="utf-8") as fh:

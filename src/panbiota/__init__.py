@@ -6,7 +6,7 @@ from typing import Any
 
 from ._registry import CORE_TOOLS, TOOLS, TOOLS_BY_KEY, MissingBackendError, ToolSpec
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 _LAZY_EXPORTS = {
     # Modules
@@ -21,6 +21,7 @@ _LAZY_EXPORTS = {
     "de_bulk": ("panbiota.sc", "de_bulk"),
     "grn": ("panbiota.sc", "grn"),
     "spatial": ("panbiota.sc", "spatial"),
+    "segment": ("panbiota.sc", "segment"),
     "atac": ("panbiota.sc", "atac"),
     # Genomics & sequence wrappers
     "map": ("panbiota.genomics", "map"),

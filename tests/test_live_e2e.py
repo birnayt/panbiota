@@ -503,3 +503,48 @@ def test_live_grn_donor_split_key_and_inference_statuses():
     h_1d = schema.get_history(ad_1d)[-1]
     assert h_1d["meta"]["inference_status"] == "unavailable"
     assert h_1d["meta"]["n_selected_edges"] is None
+
+
+@pytest.mark.skipif(
+    not _has("septum", "solstice", "meridian"),
+    reason="SEPTUM/SOLSTICE/MERIDIAN backends not installed",
+)
+def test_live_septum_to_run_spatial_handoff(tmp_path: Path):
+    """Live SEPTUM segmentation -> pb.run_spatial (SOLSTICE + MERIDIAN) end-to-end handoff."""
+    rng = np.random.default_rng(17)
+    rows = []
+    # 24 synthetic cells on a 6x4 grid in 2 clear expression domains (12 left, 12 right)
+    cid = 1
+    for gx in range(6):
+        for gy in range(4):
+            cx, cy = gx * 20.0 + 10.0, gy * 20.0 + 10.0
+            dom = 0 if gx < 3 else 1
+            for _ in range(45):
+                g = int(rng.integers(0, 6) if dom == 0 else rng.integers(6, 12))
+                rows.append({
+                    "x": cx + float(rng.normal(0.0, 2.0)),
+                    "y": cy + float(rng.normal(0.0, 2.0)),
+                    "gene": f"G{g:02d}",
+                    "cell_id": cid,
+                })
+            cid += 1
+    csv_path = tmp_path / "synth_tx.csv"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+
+    adata_seg = pb.segment(
+        csv_path,
+        x_col="x",
+        y_col="y",
+        gene_col="gene",
+        prior_col="cell_id",
+        backend="cpu",
+        n_threads=2,
+    )
+    out = pb.run_spatial(adata_seg, device="cpu", seed=0)
+    assert out.n_obs >= 18
+    assert schema.COUNTS_LAYER in out.layers
+    assert "spatial" in out.obsm
+    assert schema.SPATIAL_DOMAIN_KEY in out.obs.columns
+    assert schema.EMBED_KEY in out.obsm
+    steps = [h["step"] for h in schema.get_history(out)]
+    assert steps == ["segment", "spatial", "embed"]
