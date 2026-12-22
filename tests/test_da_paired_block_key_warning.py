@@ -19,9 +19,10 @@ def _make_adata(
     paired: bool = True,
     donor_col: str = "donor",
     donor_values: list | None = None,
+    cond_values: list | None = None,
     include_nested: bool = False,
 ) -> ad.AnnData:
-    n_obs = 12
+    n_obs = len(cond_values) if cond_values is not None else 12
     rng = np.random.default_rng(0)
     X = sp.csr_matrix(rng.poisson(2.0, size=(n_obs, 4)).astype(np.float32))
     if donor_values is None:
@@ -29,7 +30,9 @@ def _make_adata(
             donor_values = [f"d{i % 3}" for i in range(n_obs)]
         else:
             donor_values = [f"d{i % 6}" for i in range(n_obs)]
-    if include_nested:
+    if cond_values is not None:
+        conds = cond_values
+    elif include_nested:
         # Biopsies nested in patients; condition constant within each biopsy.
         conds = ["A" if (i // 2) % 2 == 0 else "B" for i in range(n_obs)]
     elif paired:
@@ -133,28 +136,42 @@ def _fake_fulcrum(captured: dict, *, support_block_key: bool = True) -> SimpleNa
 
 
 @pytest.mark.parametrize(
-    "kwargs,donor_col,donor_values,expected_design",
+    "kwargs,donor_col,donor_values,cond_values,expected_design",
     [
-        ({"donor": "donor", "block_key": "donor"}, "donor", None, "~ condition + donor"),
-        ({"sample_key": "donor", "block_key": "donor"}, "donor", None, "~ condition + donor"),
+        ({"donor": "donor", "block_key": "donor"}, "donor", None, None, "~ condition + donor"),
+        ({"sample_key": "donor", "block_key": "donor"}, "donor", None, None, "~ condition + donor"),
         (
             {"donor": "donor", "block_key": "donor"},
             "donor",
             [101, 102, 103] * 4,
+            None,
             "~ condition + C(donor)",
         ),
         (
             {"donor": "donor-id", "block_key": "donor-id"},
             "donor-id",
             None,
+            None,
             '~ condition + Q("donor-id")',
+        ),
+        (
+            {"donor": "donor", "block_key": "donor"},
+            "donor",
+            ["d0", "d1", "d2"] * 4,
+            ["A", "A", "A", "B", "B", "B", "A", "A", "A", "B", "B", np.nan],
+            "~ condition + donor",
         ),
     ],
 )
 def test_pb_da_warns_when_block_key_duplicates_auto_paired_donor(
-    kwargs, donor_col, donor_values, expected_design
+    kwargs, donor_col, donor_values, cond_values, expected_design
 ):
-    adata = _make_adata(paired=True, donor_col=donor_col, donor_values=donor_values)
+    adata = _make_adata(
+        paired=True,
+        donor_col=donor_col,
+        donor_values=donor_values,
+        cond_values=cond_values,
+    )
     captured: dict = {}
     fake = _fake_fulcrum(captured)
     with mock.patch("panbiota.sc.load_backend", return_value=(fake, pb.TOOLS_BY_KEY["da"], "0.10.0")):
@@ -162,6 +179,9 @@ def test_pb_da_warns_when_block_key_duplicates_auto_paired_donor(
             pb.da(adata, condition="condition", align="auto", **kwargs)
     matching = [w for w in rec if "leave-one-block-out" in str(w.message)]
     assert len(matching) == 1
+    msg = str(matching[0].message)
+    assert "0.9.x" not in msg
+    assert "0.10.x" not in msg
     assert matching[0].filename == __file__
     assert captured["sample_key"] == "panbiota_sample"
     assert captured["design"] == expected_design
@@ -173,6 +193,12 @@ def test_pb_da_warns_when_block_key_duplicates_auto_paired_donor(
     [
         "paired_no_block",
         "paired_align_none",
+        "paired_three_conditions",
+        "paired_three_conditions_contrast",
+        "paired_four_numeric_timepoints",
+        "paired_incomplete_three_conditions",
+        "single_condition_with_nan",
+        "two_conditions_unpaired_with_nan",
         "unpaired_block_donor",
         "explicit_design",
         "explicit_design_precomputed_samples",
@@ -195,6 +221,86 @@ def test_pb_da_does_not_warn_outside_auto_paired_wfr_overlap(label: str):
                 assert captured["sample_key"] == "panbiota_sample"
                 assert captured["block_key"] == "donor"
                 assert captured["align"] == "none"
+            elif label == "paired_three_conditions":
+                donors = [f"d{i % 3}" for i in range(18)]
+                conds = [["A", "B", "C"][(i // 3) % 3] for i in range(18)]
+                pb.da(
+                    _make_adata(paired=True, donor_values=donors, cond_values=conds),
+                    condition="condition",
+                    donor="donor",
+                    block_key="donor",
+                    align="auto",
+                )
+                assert captured["sample_key"] == "panbiota_sample"
+                assert captured["design"] == "~ condition + donor"
+                assert captured["block_key"] == "donor"
+            elif label == "paired_three_conditions_contrast":
+                donors = [f"d{i % 3}" for i in range(18)]
+                conds = [["A", "B", "C"][(i // 3) % 3] for i in range(18)]
+                pb.da(
+                    _make_adata(paired=True, donor_values=donors, cond_values=conds),
+                    condition="condition",
+                    donor="donor",
+                    contrast="condition[T.C]",
+                    block_key="donor",
+                    align="auto",
+                )
+                assert captured["sample_key"] == "panbiota_sample"
+                assert captured["design"] == "~ condition + donor"
+                assert captured["contrast"] == "condition[T.C]"
+                assert captured["block_key"] == "donor"
+            elif label == "paired_four_numeric_timepoints":
+                donors = [f"d{i % 3}" for i in range(24)]
+                conds = [float((i // 3) % 4) for i in range(24)]
+                pb.da(
+                    _make_adata(paired=True, donor_values=donors, cond_values=conds),
+                    condition="condition",
+                    donor="donor",
+                    block_key="donor",
+                    align="auto",
+                )
+                assert captured["sample_key"] == "panbiota_sample"
+                assert captured["design"] == "~ condition + donor"
+                assert captured["block_key"] == "donor"
+            elif label == "paired_incomplete_three_conditions":
+                donors = ["d0", "d0", "d0", "d0", "d1", "d1", "d1", "d1", "d2", "d2", "d2", "d2"]
+                conds = ["A", "A", "B", "B", "A", "A", "C", "C", "B", "B", "C", "C"]
+                pb.da(
+                    _make_adata(paired=True, donor_values=donors, cond_values=conds),
+                    condition="condition",
+                    donor="donor",
+                    block_key="donor",
+                    align="auto",
+                )
+                assert captured["sample_key"] == "panbiota_sample"
+                assert captured["design"] == "~ condition + donor"
+                assert captured["block_key"] == "donor"
+            elif label == "single_condition_with_nan":
+                donors = ["d0", "d1", "d2"] * 4
+                conds = ["A", "A", "A", np.nan, np.nan, np.nan, "A", "A", "A", np.nan, np.nan, np.nan]
+                pb.da(
+                    _make_adata(paired=True, donor_values=donors, cond_values=conds),
+                    condition="condition",
+                    donor="donor",
+                    block_key="donor",
+                    align="auto",
+                )
+                assert captured["sample_key"] == "panbiota_sample"
+                assert captured["design"] == "~ condition + donor"
+                assert captured["block_key"] == "donor"
+            elif label == "two_conditions_unpaired_with_nan":
+                donors = ["d0", "d0", "d0", "d0", "d1", "d1", "d1", "d1", "d2", "d2", "d2", "d2"]
+                conds = ["A", "A", np.nan, np.nan, "B", "B", np.nan, np.nan, "A", "A", np.nan, np.nan]
+                pb.da(
+                    _make_adata(paired=True, donor_values=donors, cond_values=conds),
+                    condition="condition",
+                    donor="donor",
+                    block_key="donor",
+                    align="auto",
+                )
+                assert captured["sample_key"] == "panbiota_sample"
+                assert captured["design"] == "~ condition + donor"
+                assert captured["block_key"] == "donor"
             elif label == "unpaired_block_donor":
                 pb.da(_make_adata(paired=False), condition="condition", donor="donor", block_key="donor")
                 assert captured["sample_key"] == "donor"

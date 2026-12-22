@@ -484,11 +484,15 @@ def da(
             and align == "auto"
             and block_key == eff_sample_arg
             and s_key != block_key
+            and condition is not None
+            and condition in target.obs.columns
+            and int(target.obs[condition].nunique(dropna=True)) == 2
+            and int(target.obs.groupby(eff_sample_arg, observed=True)[condition].nunique(dropna=True).max()) == 2
         ):
             warnings.warn(
                 f"Auto-generated paired design {design_str!r} with sample_key={s_key!r} already "
                 f"stratifies by {block_key!r}; also passing block_key={block_key!r} leaves one "
-                "block per stratum, switching Fulcrum WFR alignment (0.9.x/0.10.x) from "
+                "block per stratum, switching Fulcrum WFR alignment from "
                 "within-donor partner alignment to global leave-one-block-out alignment. "
                 "Pass block_key=None to keep within-donor WFR alignment.",
                 UserWarning,
