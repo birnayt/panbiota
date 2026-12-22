@@ -451,6 +451,7 @@ def da(
     target = adata.copy() if copy else adata
     rep = schema.resolve_latent(target, use_rep=use_rep, allow_X=False)
     c_layer = schema.resolve_counts_layer(target, layer=layer) if test_intrinsic else layer
+    eff_sample_arg = sample_key or donor
     s_key, design_str, _ = _resolve_sample_design(
         target,
         condition=condition,
@@ -478,6 +479,25 @@ def da(
         copy=False,
     )
     if block_key is not None and "block_key" in inspect.signature(fulcrum.fit).parameters:
+        if (
+            design is None
+            and align == "auto"
+            and block_key == eff_sample_arg
+            and s_key != block_key
+            and condition is not None
+            and condition in target.obs.columns
+            and int(target.obs[condition].nunique(dropna=True)) == 2
+            and int(target.obs.groupby(eff_sample_arg, observed=True)[condition].nunique(dropna=True).max()) == 2
+        ):
+            warnings.warn(
+                f"Auto-generated paired design {design_str!r} with sample_key={s_key!r} already "
+                f"stratifies by {block_key!r}; also passing block_key={block_key!r} leaves one "
+                "block per stratum, switching Fulcrum WFR alignment from "
+                "within-donor partner alignment to global leave-one-block-out alignment. "
+                "Pass block_key=None to keep within-donor WFR alignment.",
+                UserWarning,
+                stacklevel=2,
+            )
         fit_kwargs["block_key"] = block_key
     res = fulcrum.fit(target, **fit_kwargs)
 
